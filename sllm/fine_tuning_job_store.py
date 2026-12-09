@@ -49,14 +49,27 @@ class FineTuningJobStore:
             }
 
     async def update_status(
-        self, job_id: str, status: str, error: Optional[str] = None
-    ) -> None:
+        self,
+        job_id: str,
+        status: str,
+        error: Optional[str] = None,
+        expected_status: Optional[str] = None,
+    ) -> bool:
         async with self.lock:
-            if job_id in self.jobs:
-                self.jobs[job_id]["status"] = status
-                if error is not None:
-                    self.jobs[job_id]["error"] = error
-                logger.info(f"Updated job {job_id} status to {status}")
+            job = self.jobs.get(job_id)
+            if job is None:
+                return False
+            if (
+                expected_status is not None
+                and job["status"] != expected_status
+            ):
+                return False
+
+            job["status"] = status
+            if error is not None:
+                job["error"] = error
+            logger.info(f"Updated job {job_id} status to {status}")
+            return True
 
     async def delete_job(self, job_id: str) -> None:
         async with self.lock:

@@ -178,11 +178,13 @@ def create_app() -> FastAPI:
                 status_code=400, detail="Missing fine_tuning_job_id parameter"
             )
         controller = ray.get_actor("controller")
-        await controller.cancel_ft_job.remote(fine_tuning_job_id)
+        status = await controller.cancel_ft_job.remote(
+            fine_tuning_job_id
+        )
         return {
             "id": fine_tuning_job_id,
             "object": "fine_tuning.job",
-            "status": "cancelled",
+            "status": status,
         }
 
     @app.get("/v1/models")

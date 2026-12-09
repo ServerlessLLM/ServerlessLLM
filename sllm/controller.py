@@ -212,6 +212,12 @@ class SllmController:
                     available_resources.get("CPU", 0) >= required_cpus
                     and available_resources.get("GPU", 0) >= required_gpus
                 ):
+                    claimed = await self.ft_job_store.update_status.remote(
+                        job_id, "running", expected_status="pending"
+                    )
+                    if not claimed:
+                        continue
+
                     await self._start_ft_job(job_id, job_info)
                     # Update available_resources after scheduling
                     available_resources["CPU"] = (
@@ -386,7 +392,6 @@ class SllmController:
             await asyncio.gather(*delete_tasks)
 
     async def _start_ft_job(self, job_id, job_info):
-        await self.ft_job_store.update_status.remote(job_id, "running")
         logger.info(f"[FT Job {job_id}] Job status updated to 'running'.")
 
         model_name = job_info["config"]["model"]
@@ -427,7 +432,7 @@ class SllmController:
                 error_msg = f"Failed to download model {model_name}: {str(e)}"
                 logger.error(f"[FT Job {job_id}] {error_msg}")
                 await self.ft_job_store.update_status.remote(
-                    job_id, "failed", error=error_msg
+                    job_id, "failed", error=error_msg, expected_status="running"
                 )
                 return
         else:
@@ -474,7 +479,7 @@ class SllmController:
                     f"[FT Job {job_id}] Fine-tuning failed: {result['error']}"
                 )
                 await self.ft_job_store.update_status.remote(
-                    job_id, "failed", error=result["error"]
+                    job_id, "failed", error=result["error"], expected_status="running"
                 )
                 logger.info(
                     f"[FT Job {job_id}] Job status updated to 'failed'."
@@ -484,7 +489,7 @@ class SllmController:
                     f"[FT Job {job_id}] Fine-tuning completed successfully."
                 )
                 await self.ft_job_store.update_status.remote(
-                    job_id, "completed"
+                    job_id, "completed", expected_status="running"
                 )
                 logger.info(
                     f"[FT Job {job_id}] Job status updated to 'completed'."
@@ -492,7 +497,7 @@ class SllmController:
         except asyncio.TimeoutError:
             logger.error(f"[FT Job {job_id}] Fine-tuning job timed out.")
             await self.ft_job_store.update_status.remote(
-                job_id, "failed", error="Job timed out"
+                job_id, "failed", error="Job timed out", expected_status="running"
             )
             logger.info(
                 f"[FT Job {job_id}] Job status updated to 'failed' due to timeout."
@@ -508,9 +513,18 @@ class SllmController:
             raise SllmControllerException(
                 f"Job {job_id} not found", method="cancel_ft_job"
             )
-        if job_info["status"] == "running":
+        if job_info["status"] == "pending":
+            await self.ft_job_store.update_status.remote(
+                job_id, "cancelled", expected_status="pending"
+            )
+        elif job_info["status"] == "running":
             ft_request_router = ray.get_actor(
                 f"ft_{job_id}", namespace="fine_tuning"
             )
             await ft_request_router.cancel.remote()
-            await self.ft_job_store.update_status.remote(job_id, "cancelled")
+            await self.ft_job_store.update_status.remote(
+                job_id, "cancelled", expected_status="running"
+            )
+
+        job_info = await self.ft_job_store.get_job.remote(job_id)
+        return job_info["status"]
